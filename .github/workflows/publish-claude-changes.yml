@@ -1,0 +1,64 @@
+# Publishes changes made in Claude sessions.
+#
+# Lives at: .github/workflows/publish-claude-changes.yml
+#
+# When a Claude session pushes a branch, this checks the result and merges it
+# into main. GitHub Pages serves main, so the live site updates.
+
+name: Publish Claude changes
+
+on:
+  push:
+    branches-ignore:
+      - main
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: publish-to-main
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Merge the pushed branch into main
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          if ! git merge --no-ff --no-edit "$GITHUB_SHA" \
+               -m "Publish: ${GITHUB_REF_NAME} (by ${GITHUB_ACTOR})"; then
+            echo "::error::This change conflicts with what is already live. Bring the branch up to date with main and push again."
+            exit 1
+          fi
+
+      - name: Safety checks
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [ -s index.html ]                      || fail "index.html is missing or empty."
+          [ "$(wc -c < index.html)" -gt 5000 ]   || fail "index.html is suspiciously small."
+          grep -qi '</html>' index.html          || fail "index.html is incomplete (no closing </html>)."
+          [ -f .nojekyll ]                       || fail ".nojekyll was removed."
+          [ "$(tr -d '[:space:]' < CNAME)" = "www.codeeoffroad.com" ] || fail "CNAME was changed or removed."
+          if ! git diff --quiet origin/main HEAD -- .github; then
+            fail "Changes under .github/ are not allowed through this route. Make them on github.com directly."
+          fi
+
+      - name: Publish to main
+        run: git push origin main
+
+      - name: Ask GitHub Pages to rebuild
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" || true
